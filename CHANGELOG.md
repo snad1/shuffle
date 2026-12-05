@@ -1,5 +1,15 @@
 # Changelog
 
+## CLI v1.22.0 - vault keys as JSON (2026-12-05)
+
+- `--key-list`, `--key-put`, `--key-rotate` and `--key-delete` take `--json` and then print one `{"v":1,...}` document in WolfBet's shape, for the dashboard's Keys page: each key's id, label, kind, last 4 characters, owner, dates and the lanes using it; a write answers with the key and a note, a delete with its id. Refusals answer `{"v":1,"error":{"code","message"}}` with WolfBet's codes: `invalid_argument`, `invalid_secret`, `key_exists`, `key_unknown`, `key_in_use` (exit 2) and `vault_unavailable` (exit 1). No secret is printed or logged.
+- `--key-owner USER` records the dashboard user who owns a key added with `--key-put`.
+- Fix: `--key-rotate` keeps the key's owner instead of clearing it.
+- Without `--json` the output is unchanged.
+
+### Tests
+- `tests/test_cli_json_keys.py`: Rich output against snapshots taken before the change, each document, the owner kept on rotate, every code and exit, no secret printed or logged, the CLI flags.
+
 ## CLI v1.21.0 - reads as JSON, config schema and dry run (2026-12-05)
 
 - `--json` now works with `--status`, `--config-show`, `--analytics` (with `--since`, `--until`, `--lane`), `--last-bets N` and `--session-bets ID`, as it did with `--stats` and `--lanes-status`: one `{"v":1,...}` document on stdout in WolfBet's shape, for the dashboard. The contracts are `casino-dashboard/contracts/schemas/shuffle-cli-*-v1.json`.
