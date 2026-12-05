@@ -1,5 +1,14 @@
 # Changelog
 
+## CLI v1.23.0, shufflectl 1.8 - keep a lane down when Shuffle refuses the token (2026-12-05)
+
+- The start-up check reads the profile itself instead of through the balance read, which swallowed every error, so a token Shuffle refuses no longer passes it.
+- Shuffle's `UNAUTHENTICATED` answer now exits 78 with "Login refused" and how to rotate the token. The bot and lane units list 78 in `RestartPreventExitStatus`, so systemd leaves the lane down instead of retrying every 10 s. `shufflectl update` adds the line to existing units once. Other failures still exit 1 and retry.
+- `shufflectl benchmark` no longer passes `--yes` to the bot, which refused it.
+
+### Tests
+- `tests/test_login_refused.py`: a refused token exits 78 and says what to do, other failures exit 1, no token printed, the unit lines and their update migration, benchmark `--yes`.
+
 ## CLI v1.22.0 - vault keys as JSON (2026-12-05)
 
 - `--key-list`, `--key-put`, `--key-rotate` and `--key-delete` take `--json` and then print one `{"v":1,...}` document in WolfBet's shape, for the dashboard's Keys page: each key's id, label, kind, last 4 characters, owner, dates and the lanes using it; a write answers with the key and a note, a delete with its id. Refusals answer `{"v":1,"error":{"code","message"}}` with WolfBet's codes: `invalid_argument`, `invalid_secret`, `key_exists`, `key_unknown`, `key_in_use` (exit 2) and `vault_unavailable` (exit 1). No secret is printed or logged.

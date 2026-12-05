@@ -187,7 +187,7 @@ RUN_PATH     = os.environ.get("SHUFFLE_RUN_PATH", os.path.expanduser("~/.shuffle
 DRAIN_PATH   = os.environ.get("SHUFFLE_DRAIN_PATH", os.path.expanduser("~/.shuffle_autobot.drain"))
 SHUFFLECTL   = os.environ.get("SHUFFLE_SHUFFLECTL", os.path.expanduser("~/.local/bin/shufflectl"))
 LOG_DIR      = os.path.expanduser("~/.shuffle_logs")
-VERSION      = "1.22.0"
+VERSION      = "1.23.0"
 MIN_BET      = 0.001   # Shuffle minimum bet
 APP_ENV      = os.environ.get("APP_ENV", "production")
 
@@ -2046,6 +2046,10 @@ def _headers() -> dict:
         "x-correlation-id": str(uuid.uuid4()),
     }
 
+class TokenRefused(ConnectionError):
+    """Shuffle answered UNAUTHENTICATED: it does not accept the bearer token."""
+
+
 def _gql_payload(query: str, variables: dict, operation_name: str) -> dict:
     return {
         "operationName": operation_name,
@@ -2082,7 +2086,11 @@ def _gql_post(query: str, variables: dict, operation_name: str,
         raise ConnectionError(f"HTTP {r.status_code}: {body}")
     data = r.json()
     if "errors" in data:
-        raise ConnectionError(f"GraphQL errors: {json.dumps(data['errors'])[:300]}")
+        message = f"GraphQL errors: {json.dumps(data['errors'])[:300]}"
+        if any(isinstance(e, dict) and (e.get("extensions") or {}).get("code") == "UNAUTHENTICATED"
+               for e in data["errors"] or ()):
+            raise TokenRefused(message)
+        raise ConnectionError(message)
     return data.get("data", {})
 
 _PROFILE_QUERY = """query GetMyProfile {
@@ -2118,14 +2126,14 @@ def api_get_balances() -> list:
     return []
 
 def api_test_connection() -> bool:
-    """Test auth by fetching the user profile (read-only, no bet placed)."""
-    try:
-        balances = api_get_balances()
-        if isinstance(balances, list):
-            return True
-        raise Exception("Unexpected response from profile query")
-    except Exception as e:
-        raise Exception(f"Connection failed: {e}")
+    """Test auth by fetching the user profile (read-only, no bet placed).
+
+    Raises the request's own error, so a refused token stays a TokenRefused.
+    """
+    data = _gql_post(_PROFILE_QUERY, {}, "GetMyProfile") or {}
+    if isinstance(data.get("me"), dict):
+        return True
+    raise ConnectionError("Unexpected response from profile query")
 
 def api_place_bet(amount: float) -> dict | None:
     """Place a bet via GraphQL. Returns parsed result dict or None."""
@@ -6220,6 +6228,22 @@ def cmd_monitor():
         console.print("[dim]Detached from monitor. Daemon continues running.[/]")
 
 
+# Exit code for a bearer token Shuffle refuses: the units list it in
+# RestartPreventExitStatus, so systemd leaves the lane down instead of retrying every 10 s.
+EXIT_LOGIN_REFUSED = 78
+
+
+def _connect_failed(error: Exception) -> None:
+    """Report a failed start-up connection and exit: 78 when the token is refused, else 1."""
+    if isinstance(error, TokenRefused):
+        console.print("[red]Login refused: Shuffle does not accept this bearer token. Rotate it "
+                      "(shufflectl key rotate default) and start again.[/]")
+        sys.exit(EXIT_LOGIN_REFUSED)
+    detail = f": {error}" if APP_ENV != "production" else ""
+    console.print(f"[red]Connection failed{detail}. Check your settings and try again.[/]")
+    sys.exit(1)
+
+
 # ===========================================================
 #  MAIN
 # ===========================================================
@@ -6251,9 +6275,7 @@ def _load_and_connect():
         if state.start_balance > 0:
             console.print(f"  [dim]Balance:[/] {state.start_balance:.8f} {state.currency.upper()}")
     except Exception as e:
-        detail = f": {e}" if APP_ENV != "production" else ""
-        console.print(f"[red]Connection failed{detail}. Check your settings and try again.[/]")
-        sys.exit(1)
+        _connect_failed(e)
 
 # ===========================================================
 #  CONFIG CLI  (v1.9.0: WolfBet v2.25.0)
@@ -7906,9 +7928,7 @@ def main():
         try:
             api_test_connection()
         except Exception as e:
-            detail = f": {e}" if APP_ENV != "production" else ""
-            console.print(f"[red]Connection failed{detail}. Check your settings and try again.[/]")
-            sys.exit(1)
+            _connect_failed(e)
 
     elif args.resume or args.daemon:
         _load_and_connect()
