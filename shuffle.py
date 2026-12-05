@@ -6,43 +6,115 @@
 +----------------------------------------------------------+
 """
 
-import os, sys, json, time, sqlite3, threading, signal, random, string, argparse, logging, re, queue, csv
-from datetime import datetime, timedelta
+import argparse
+import csv
+import json
+import logging
+import os
+import queue
+import random
+import re
+import signal
+import sqlite3
+import string
+import sys
+import threading
+import time
 from collections import deque
-from typing import Optional, List
+from datetime import datetime, timedelta
 from logging.handlers import TimedRotatingFileHandler
 
-from shared.core.session_rules import (
-    RECURRING_DELAY_MAX, clamp, parse_streak_delay, record_outcome,
-    restart_delay_for, should_restart, streak_delay_for, streak_reset_stop_reason,
-    streak_reset_triggered, streakbet_loss_factor, martingale_chain_depth,
+from shared.core.database import (
+    cleanup_live_bets,
+    cleanup_old_bets,
+    ensure_sessions_lane,
 )
-from shared.core.stats import stats_date_window, fmt_duration, sessions_time_span
-from shared.core.database import ensure_sessions_lane, cleanup_old_bets, cleanup_live_bets
-from shared.core.diagnostics import percentile, benchmark_verdict
-from shared.core.net import validate_proxy, mask_proxy
+from shared.core.diagnostics import benchmark_verdict, percentile
+from shared.core.events import EventPublisher, validate_events_url
+from shared.core.net import mask_proxy, validate_proxy
+from shared.core.session_rules import (
+    RECURRING_DELAY_MAX,
+    clamp,
+    martingale_chain_depth,
+    parse_streak_delay,
+    record_outcome,
+    restart_delay_for,
+    should_restart,
+    streak_delay_for,
+    streak_reset_stop_reason,
+    streak_reset_triggered,
+    streakbet_loss_factor,
+)
+from shared.core.stats import fmt_duration, sessions_time_span, stats_date_window
 from shared.core.validation import finite_float
+
 # The lane registry, its writers and the vault client came with casino-shared 0.11.0; an
 # older install lacks them, so say how to fix it instead of a traceback.
 try:
     from shared.core.lanes import (
-        LANES_MAX, LANE_SPLIT_HELP, LANE_UNSET_VALUES, check_lane_keys, lane_budget_exceeded,
-        lane_config, lane_equity, lane_path, lane_share, lane_split, lanes_count,
-        recommend_lanes, split_base_bet, split_budget_on,
-        LANE_ID_MAX, LANE_NAME_HELP, LANE_NAME_RE, default_lane_name, lane_file_ids, lane_ids,
-        lane_name, lane_overrides, lane_registry, lanes_max, next_lane_id, registry_block,
-        set_enabled_count, split_registry_pairs, account_lanes, lane_account,
-        request_drain, take_drain,
+        LANE_ID_MAX,
+        LANE_NAME_HELP,
+        LANE_NAME_RE,
+        LANE_SPLIT_HELP,
+        LANE_UNSET_VALUES,
+        LANES_MAX,
+        account_lanes,
+        check_lane_keys,
+        default_lane_name,
+        lane_account,
+        lane_budget_exceeded,
+        lane_config,
+        lane_equity,
+        lane_file_ids,
+        lane_ids,
+        lane_name,
+        lane_overrides,
+        lane_path,
+        lane_registry,
+        lane_share,
+        lane_split,
+        lanes_count,
+        lanes_max,
+        next_lane_id,
+        recommend_lanes,
+        registry_block,
+        request_drain,
+        set_enabled_count,
+        split_base_bet,
+        split_budget_on,
+        split_registry_pairs,
+        take_drain,
     )
-    from shared.core.vault import KEY_ID_RE, Vault, VaultError, check_secret, vault_info, vault_secret
+    from shared.core.vault import (
+        KEY_ID_RE,
+        Vault,
+        VaultError,
+        check_secret,
+        vault_info,
+        vault_secret,
+    )
 except ImportError:
     print("casino-shared 0.11.0 or newer is needed: run shufflectl update", file=sys.stderr)
     sys.exit(1)
 from shared.core.run_increment import (
-    PROFIT_INCREMENT_SCOPES, check_profit_increment, db_max_session_id, increment_on,
-    load_run, next_milestone, parse_scope, resume_base_bet, run_is_stale,
-    run_path as _run_path_for, run_profit_done, save_run, bumps_for_base, rebaseline,
+    PROFIT_INCREMENT_SCOPES,
+    bumps_for_base,
+    check_profit_increment,
+    db_max_session_id,
+    increment_on,
+    load_run,
+    next_milestone,
+    parse_scope,
+    rebaseline,
+    resume_base_bet,
+    run_is_stale,
+    run_profit_done,
+    save_run,
 )
+from shared.core.run_increment import (
+    run_path as _run_path_for,
+)
+
 try:
     import readline
 except ImportError:
@@ -50,16 +122,16 @@ except ImportError:
 
 try:
     import requests
+    from rich import box
+    from rich.align import Align
     from rich.console import Console, Group
     from rich.layout import Layout
+    from rich.markup import escape
     from rich.panel import Panel
+    from rich.prompt import Confirm, Prompt
+    from rich.rule import Rule
     from rich.table import Table
     from rich.text import Text
-    from rich.prompt import Prompt, Confirm
-    from rich.align import Align
-    from rich.rule import Rule
-    from rich.markup import escape
-    from rich import box
 except ImportError:
     print("Missing dependencies. Run:  pip install requests rich")
     sys.exit(1)
@@ -109,7 +181,7 @@ RUN_PATH     = os.environ.get("SHUFFLE_RUN_PATH", os.path.expanduser("~/.shuffle
 DRAIN_PATH   = os.environ.get("SHUFFLE_DRAIN_PATH", os.path.expanduser("~/.shuffle_autobot.drain"))
 SHUFFLECTL   = os.environ.get("SHUFFLE_SHUFFLECTL", os.path.expanduser("~/.local/bin/shufflectl"))
 LOG_DIR      = os.path.expanduser("~/.shuffle_logs")
-VERSION      = "1.19.0"
+VERSION      = "1.20.0"
 MIN_BET      = 0.001   # Shuffle minimum bet
 APP_ENV      = os.environ.get("APP_ENV", "production")
 
@@ -154,7 +226,7 @@ _LANE_RESTART = (
 )
 _SETTINGS = {
     **{k: ("live", True) for k in _LIVE_PER_LANE},
-    "purge_days": ("live", False),
+    **{k: ("live", False) for k in ("purge_days", "events_enabled", "events_url")},
     **{k: ("lane", True) for k in _LANE_RESTART},
     **{k: ("service", False) for k in ("bearer_token", "game", "db_write_mode")},
 }
@@ -439,6 +511,7 @@ _CONFIG_KEYS = [
     "streak_reset_losses", "streak_reset_delay",
     # v1.9.0: WolfBet v2.26.0 / v2.27.0 tooling keys.
     "proxy", "purge_days", "db_write_mode",
+    "events_enabled", "events_url",
     "key_ref", "proxy_ref",
 ]
 
@@ -637,6 +710,10 @@ def load_config() -> bool:
         _remember_config_base(data, merged)
         _apply_loaded(merged, _CONFIG_KEYS)
         _apply_lane_account(data, merged)
+        # A saved events_url wins; SHUFFLE_EVENTS_URL only fills in a config without one.
+        env_events_url = os.environ.get("SHUFFLE_EVENTS_URL")
+        if env_events_url and not data.get("events_url"):
+            state.events_url = env_events_url
         return True
     except Exception:
         return False
@@ -709,6 +786,9 @@ def _reload_live_config() -> dict:
         _rebase_run_for_base_change(new_base)
     if {"proxy", "purge_days", "db_write_mode"} & set(applied):
         _sanitize_tooling_keys()
+    if "events_enabled" in applied or "events_url" in applied:
+        _stop_events()
+        _start_events()
     if "custom_rules_text" in applied and state.custom_rules_text:
         try:
             state.custom_rules = _load_rules_from_text(state.custom_rules_text)
@@ -732,6 +812,28 @@ def _reload_live_config() -> dict:
     return applied
 
 
+def _redact_url(url: str | None) -> str:
+    """Show an events URL as scheme://host[:port] (unix: the socket path), never credentials."""
+    if not url:
+        return "off"
+    from urllib.parse import urlsplit
+    try:
+        parts = urlsplit(url)
+        if parts.scheme == "unix":
+            return f"unix://{parts.path}"
+        host = parts.hostname or ""
+        port = f":{parts.port}" if parts.port else ""
+        return f"{parts.scheme}://{host}{port}"
+    except ValueError:
+        return "(invalid url)"
+
+
+_RELOAD_MASKS = {
+    "proxy": lambda v: mask_proxy(v),
+    "events_url": lambda v: _redact_url(v),
+}
+
+
 def _sig_reload(sig, frame):
     """SIGHUP handler: reload live-safe config. Never raises."""
     try:
@@ -739,6 +841,10 @@ def _sig_reload(sig, frame):
         if applied:
             logger.info("SIGHUP: reloaded %d live field(s): %s",
                         len(applied), ", ".join(sorted(applied)))
+            _emit_lifecycle("reload", {"applied": {
+                k: [_RELOAD_MASKS[k](old), _RELOAD_MASKS[k](new)] if k in _RELOAD_MASKS
+                else [old, new]
+                for k, (old, new) in applied.items()}})
         else:
             logger.info("SIGHUP: no live-safe changes to apply")
     except Exception as e:
@@ -828,8 +934,16 @@ RULE_ACTIONS = {
 
 
 class StrategyRule:
-    __slots__ = ("cond_type", "cond_field", "cond_mode", "cond_value",
-                 "cond_trigger", "action", "action_value", "description")
+    __slots__ = (
+        "action",
+        "action_value",
+        "cond_field",
+        "cond_mode",
+        "cond_trigger",
+        "cond_type",
+        "cond_value",
+        "description",
+    )
 
     def __init__(self, cond_type="", cond_field="", cond_mode="", cond_value=0.0,
                  cond_trigger="", action="", action_value=0.0, description=""):
@@ -1100,7 +1214,7 @@ def apply_rules(bet_state: str):
             _apply_action(rule)
 
 
-def _load_rules_from_text(text: str) -> List[StrategyRule]:
+def _load_rules_from_text(text: str) -> list[StrategyRule]:
     text = text.strip()
     if not text:
         return []
@@ -1184,15 +1298,15 @@ class BotState:
         self.loss_mult        = 2.0
 
         # -- rule-based strategy --
-        self.custom_rules: List[StrategyRule] = []
+        self.custom_rules: list[StrategyRule] = []
         self.custom_rules_text: str = ""
 
         # -- stop conditions --
-        self.max_profit      : Optional[float] = None
-        self.max_loss        : Optional[float] = None
-        self.max_bets        : Optional[int]   = None
-        self.max_wins        : Optional[int]   = None
-        self.stop_on_balance : Optional[float] = None
+        self.max_profit      : float | None = None
+        self.max_loss        : float | None = None
+        self.max_bets        : int | None   = None
+        self.max_wins        : int | None   = None
+        self.stop_on_balance : float | None = None
 
         # -- session info --
         self.session_id     = None
@@ -1249,17 +1363,17 @@ class BotState:
         self.last_error = ""
 
         # -- profit-based base bet increment --
-        self.profit_increment    : Optional[float] = None
-        self.profit_threshold    : Optional[float] = None
+        self.profit_increment    : float | None = None
+        self.profit_threshold    : float | None = None
         self.next_profit_milestone: float = 0.0
         # v1.12.0 - "session" measures this session's profit; "run" the total
         # since the run started, kept across cycles and restarts in RUN_PATH.
         self.profit_increment_scope : str = "session"
-        self.run_first_session      : Optional[int] = None
-        self.run_since              : Optional[str] = None
+        self.run_first_session      : int | None = None
+        self.run_since              : str | None = None
         self.run_bumps              : int = 0
         self.run_profit_done        : float = 0.0  # finished sessions of this run
-        self.run_base_origin        : Optional[float] = None  # base the bumps were earned on
+        self.run_base_origin        : float | None = None  # base the bumps were earned on
 
         # -- strategy internal state --
         self.dalembert_unit = 0
@@ -1285,8 +1399,8 @@ class BotState:
         self.milestone_profit   : float = 0.0
         self._last_profit_milestone = 0.0
         # uptime freeze during the pause between cycles (WolfBet v2.28.4)
-        self.session_bet_ended_at    : Optional[float] = None
-        self.session_pause_started_at: Optional[float] = None
+        self.session_bet_ended_at    : float | None = None
+        self.session_pause_started_at: float | None = None
         self.session_pause_total     : float = 0.0
         self.run_started_at = time.time()
 
@@ -1302,23 +1416,25 @@ class BotState:
         self._cycle_samples    = deque(maxlen=500)
 
         # -- v1.9.0 tooling (WolfBet v2.26.0 / v2.27.0) --
-        self.proxy        : Optional[str] = None
+        self.proxy        : str | None = None
         self.purge_days   : int = 3
         self.db_write_mode: str = "async"
+        self.events_enabled: bool = False
+        self.events_url    : str | None = os.environ.get("SHUFFLE_EVENTS_URL") or None
 
         # -- v1.10.0 parallel lanes (WolfBet v2.35.0 / v2.36.0) --
         self.lane            : int = 1
         self.lanes_count     : int = 1
         self.split_lanes     : int = 1    # enabled lanes on this lane's account (key + currency)
         self.key_ref         : str = "default"
-        self.proxy_ref       : Optional[str] = None
-        self.account_problem : Optional[str] = None
+        self.proxy_ref       : str | None = None
+        self.account_problem : str | None = None
         self.pending_restart : dict = {}   # saved restart-only changes: {key: [running, saved]}
         self.lane_split      : str = "none"
-        self.lane_share      : Optional[float] = None   # None = no lane budget
+        self.lane_share      : float | None = None   # None = no lane budget
         self.lane_run_profit : float = 0.0               # closed cycles of this run
-        self.base_bet_disk   : Optional[float] = None    # base_bet as saved on disk
-        self.base_bet_split  : Optional[float] = None    # base_bet after the lane bet split
+        self.base_bet_disk   : float | None = None    # base_bet as saved on disk
+        self.base_bet_split  : float | None = None    # base_bet after the lane bet split
 
 
 state   = BotState()
@@ -1397,7 +1513,7 @@ def _compute_api_p99() -> float:
     return percentile(sorted(state._api_samples), 0.99)
 
 
-def _compute_on_target_pct() -> Optional[float]:
+def _compute_on_target_pct() -> float | None:
     """% of bets whose API time <= bet_delay; None when no delay or no samples."""
     if state.bet_delay <= 0 or state._api_ms_count == 0:
         return None
@@ -1460,8 +1576,7 @@ def _record_api_ms(dt_ms: float) -> None:
         state._api_ms_total += dt_ms
         state._api_ms_count += 1
         state._api_samples.append(dt_ms)
-        if dt_ms > state.peak_api_ms:
-            state.peak_api_ms = dt_ms
+        state.peak_api_ms = max(state.peak_api_ms, dt_ms)
         if state.bet_delay > 0 and dt_ms <= state.bet_delay * 1000:
             state._on_target_count += 1
 
@@ -1624,6 +1739,7 @@ _TWEAK_PARAMS = {
     "streak_reset_losses", "streak_reset_delay",
     "base_bet", "multiplier_target", "loss_mult", "win_mult",
     "proxy", "purge_days", "db_write_mode",
+    "events_enabled", "events_url",
     "currency", "key_ref", "proxy_ref",
 }
 _TWEAK_OFF_VALUES = (None, "", "off", "none", "0", "disable", "false", "no", "n")
@@ -1809,6 +1925,21 @@ def _apply_mutation(changes: dict) -> list:
         state.db_write_mode = v
         msgs.append(f"DB write mode: {state.db_write_mode}")
 
+    if "events_enabled" in changes:
+        v = str(changes["events_enabled"]).strip().lower()
+        if v in ("on", "true", "yes", "y", "1"):
+            state.events_enabled = True
+        elif v in ("off", "false", "no", "n", "0"):
+            state.events_enabled = False
+        else:
+            raise ValueError(f"events_enabled must be on or off, got {v!r}")
+        msgs.append(f"Events: {'on' if state.events_enabled else 'off'}")
+
+    if "events_url" in changes:
+        v = changes["events_url"]
+        state.events_url = None if _is_off(v) else validate_events_url(str(v).strip())
+        msgs.append(f"Events URL: {_redact_url(state.events_url)}")
+
     # Strategy config: applies to the next bet (no server-side auto-bet to restart).
     if "base_bet" in changes:
         bet = _num("base_bet", changes["base_bet"])
@@ -1863,7 +1994,7 @@ def _gql_payload(query: str, variables: dict, operation_name: str) -> dict:
     }
 
 def _gql_post(query: str, variables: dict, operation_name: str,
-              idempotent: bool = True) -> Optional[dict]:
+              idempotent: bool = True) -> dict | None:
     """Execute a GraphQL request. Retries a read once on a connection reset.
 
     Mutations pass idempotent=False: a reset can arrive after the server already
@@ -1935,7 +2066,7 @@ def api_test_connection() -> bool:
     except Exception as e:
         raise Exception(f"Connection failed: {e}")
 
-def api_place_bet(amount: float) -> Optional[dict]:
+def api_place_bet(amount: float) -> dict | None:
     """Place a bet via GraphQL. Returns parsed result dict or None."""
     if 0 < amount < MIN_BET:
         amount = MIN_BET
@@ -2081,7 +2212,7 @@ def _apply_basebet_pct() -> bool:
     return True
 
 
-def _check_milestone(bet_state: str) -> Optional[str]:
+def _check_milestone(bet_state: str) -> str | None:
     """Milestone text when a bets / wins / losses / profit threshold is crossed."""
     if state.milestone_bets > 0 and state.total_bets > 0 and state.total_bets % state.milestone_bets == 0:
         return f"{state.total_bets} bets"
@@ -2199,21 +2330,16 @@ def _record_bet_outcome(amount_used: float, payout: float, is_win: bool,
         state.last_broken_loss_streak = broken
     if bet_state == "win":
         state.wins += 1
-        if raw_profit > state.highest_win:
-            state.highest_win = raw_profit
+        state.highest_win = max(state.highest_win, raw_profit)
         state.max_win_streak = max(state.max_win_streak, state.current_streak)
     else:
         state.losses += 1
-        if amount_used > state.biggest_loss:
-            state.biggest_loss = amount_used
+        state.biggest_loss = max(state.biggest_loss, amount_used)
         state.max_loss_streak = max(state.max_loss_streak, abs(state.current_streak))
 
-    if amount_used > state.highest_bet:
-        state.highest_bet = amount_used
-    if new_balance > state.highest_balance:
-        state.highest_balance = new_balance
-    if new_balance < state.lowest_balance:
-        state.lowest_balance = new_balance
+    state.highest_bet = max(state.highest_bet, amount_used)
+    state.highest_balance = max(state.highest_balance, new_balance)
+    state.lowest_balance = min(state.lowest_balance, new_balance)
 
     _check_profit_increment()
     return bet_state, raw_profit, new_balance
@@ -2252,8 +2378,11 @@ def betting_loop():
                     state.running = False
                     state.status = f"STOPPED: {reason}"
                     break
-                _reset_session_for_recurring(
-                    restart_delay_for(reason, state.recurring_delay, state.streak_reset_delay))
+                delay = restart_delay_for(reason, state.recurring_delay, state.streak_reset_delay)
+                _emit_lifecycle("session_close", _session_close_data())
+                _emit_lifecycle("cycle", {"from_session_id": state.session_id,
+                                          "reason": reason, "delay_s": delay})
+                _reset_session_for_recurring(delay)
                 last_result = "none"
                 continue
             state.running = False
@@ -2340,10 +2469,8 @@ def betting_loop():
             min_key = int(now) // 60
             if sec_key != state._current_sec:
                 if state._current_sec > 0 and state._bets_this_sec > 0:
-                    if state._bets_this_sec > state.peak_bps:
-                        state.peak_bps = state._bets_this_sec
-                    if state._bets_this_sec < state.low_bps:
-                        state.low_bps = state._bets_this_sec
+                    state.peak_bps = max(state.peak_bps, state._bets_this_sec)
+                    state.low_bps = min(state.low_bps, state._bets_this_sec)
                 state._current_sec = sec_key
                 state._bets_this_sec = 1
             else:
@@ -2351,10 +2478,8 @@ def betting_loop():
 
             if min_key != state._current_min:
                 if state._current_min > 0 and state._bets_this_min > 0:
-                    if state._bets_this_min > state.peak_bpm:
-                        state.peak_bpm = state._bets_this_min
-                    if state._bets_this_min < state.low_bpm:
-                        state.low_bpm = state._bets_this_min
+                    state.peak_bpm = max(state.peak_bpm, state._bets_this_min)
+                    state.low_bpm = min(state.low_bpm, state._bets_this_min)
                 state._current_min = min_key
                 state._bets_this_min = 1
             else:
@@ -2417,6 +2542,7 @@ def _db_start_session() -> int:
     conn.commit()
     sid = c.lastrowid
     conn.close()
+    _emit_lifecycle("session_open", _session_open_data(sid))
     return sid
 
 
@@ -2640,7 +2766,7 @@ def _db_save_bet_row(row: tuple):
 # -- v1.9.0 async bet writer (WolfBet v2.27.0) --
 # Bounded queue: if the writer stalls, rows fall back to the sync path, never dropped.
 _bet_write_queue: queue.Queue = queue.Queue(maxsize=1000)
-_bet_writer_thread: Optional[threading.Thread] = None
+_bet_writer_thread: threading.Thread | None = None
 _bet_writer_stop = threading.Event()
 _bet_writer_stats = {
     "queued": 0,
@@ -2724,8 +2850,7 @@ def _db_save_bet_async(result: dict, profit: float, balance: float):
         _bet_write_queue.put_nowait(row)
         _bet_writer_stats["queued"] += 1
         qs = _bet_write_queue.qsize()
-        if qs > _bet_writer_stats["queue_high_watermark"]:
-            _bet_writer_stats["queue_high_watermark"] = qs
+        _bet_writer_stats["queue_high_watermark"] = max(_bet_writer_stats["queue_high_watermark"], qs)
     except queue.Full:
         _bet_writer_stats["fallback_sync"] += 1
         _db_save_bet_row(row)
@@ -2737,6 +2862,120 @@ def _db_save_bet_dispatch(result: dict, profit: float, balance: float):
         _db_save_bet_async(result, profit, balance)
     else:
         _db_save_bet(result, profit, balance)
+    pub = _event_publisher
+    if pub is not None and pub.reserve():
+        try:
+            pub.emit_bet((
+                state.session_id,
+                state.game,
+                float(result["amount"]),
+                float(state.multiplier_target),
+                float(result["result_value"]),
+                str(result["result_display"]),
+                "win" if result["is_win"] else "loss",
+                profit,
+                balance,
+                state.profit,
+                state.total_bets,
+                state.current_streak,
+                state._last_api_ms,
+            ))
+        except Exception:
+            pass
+
+
+# Bet event payload keys: the bets table columns (minus id and timestamp), then the live
+# session totals the dashboard tiles show.
+BET_EVENT_FIELDS = (
+    "session_id", "game", "amount", "multiplier_target", "result_value",
+    "result_display", "state", "profit", "balance_after",
+    "session_profit", "total_bets", "current_streak", "api_ms",
+)
+_event_publisher: EventPublisher | None = None
+
+
+def _start_events() -> None:
+    """Start the event publisher when events are enabled and a URL is set."""
+    global _event_publisher
+    if not state.events_enabled or _event_publisher is not None:
+        return
+    if not state.events_url:
+        logger.warning("EVENTS enabled but no events_url is set: events stay off")
+        return
+    pub = EventPublisher(state.events_url, stream_prefix="shuffle",
+                         bet_fields=BET_EVENT_FIELDS, lane=state.lane)
+    if pub.start():
+        _event_publisher = pub
+        logger.info("EVENTS publisher started (lane %d)", state.lane)
+        _emit_lifecycle("start", {
+            "version": VERSION, "lane": state.lane, "lanes_count": state.lanes_count,
+            "game": state.game, "currency": state.currency, "strategy": state.strategy,
+            "strategy_key": state.strategy_key, "base_bet": state.base_bet,
+            "multiplier_target": state.multiplier_target,
+            "dice_target": state.dice_target, "dice_condition": state.dice_condition,
+            "db_write_mode": state.db_write_mode, "recurring": state.recurring,
+        })
+        if state.session_id:
+            _emit_lifecycle("session_open", _session_open_data(state.session_id))
+
+
+def _emit_lifecycle(kind: str, data: dict) -> None:
+    pub = _event_publisher
+    if pub is not None:
+        pub.emit_lifecycle(kind, data)
+
+
+def _session_open_data(session_id: int) -> dict:
+    return {"session_id": session_id, "game": state.game, "currency": state.currency,
+            "strategy": state.strategy, "base_bet": state.base_bet,
+            "multiplier_target": state.multiplier_target, "start_balance": state.start_balance}
+
+
+def _session_close_data() -> dict:
+    return {"session_id": state.session_id, "total_bets": state.total_bets,
+            "wins": state.wins, "losses": state.losses, "profit": state.profit,
+            "wagered": state.wagered, "end_balance": state.current_balance}
+
+
+_EVENTS_STATE_EVERY_S = 2.0
+_events_next_state = 0.0
+_events_last_paused = False
+
+
+def _events_tick(snapshot: dict | None = None) -> None:
+    """Send the state snapshot every 2 s and pause/resume transitions, from the main loop."""
+    global _events_next_state, _events_last_paused
+    pub = _event_publisher
+    if pub is None:
+        return
+    paused = bool(state.paused)
+    if paused != _events_last_paused:
+        _events_last_paused = paused
+        pub.emit_lifecycle("pause" if paused else "resume", {})
+    now = time.monotonic()
+    if now < _events_next_state:
+        return
+    _events_next_state = now + _EVENTS_STATE_EVERY_S
+    try:
+        pub.emit_state(snapshot if snapshot is not None else _state_snapshot())
+    except Exception:
+        pass
+
+
+def _emit_session_end() -> None:
+    """Final events for a stopping bot: terminal error, session totals, stop reason."""
+    if state._insufficient_balance:
+        _emit_lifecycle("error", {"reason": "Insufficient balance"})
+    _emit_lifecycle("session_close", _session_close_data())
+    _emit_lifecycle("stop", {"reason": state.status})
+
+
+def _stop_events() -> None:
+    """Flush and stop the event publisher if it is running."""
+    global _event_publisher
+    pub, _event_publisher = _event_publisher, None
+    if pub is not None:
+        pub.stop()
 
 def _db_save_session():
     try:
@@ -2798,9 +3037,10 @@ def _pause_remaining_sec() -> int:
     return max(0, int(left))
 
 
-def _save_state_file():
-    try:
-        data = {
+def _state_snapshot() -> dict:
+    """Live session state, as written to the state file and sent as the state event."""
+    pub = _event_publisher
+    return {
             "pid": os.getpid(),
             "session_id": state.session_id,
             "running": state.running,
@@ -2877,13 +3117,22 @@ def _save_state_file():
             "proxy": mask_proxy(state.proxy) if state.proxy else "direct",
             "status": state.status,
             "last_error": state.last_error,
+            "events": dict({"enabled": state.events_enabled, "running": pub is not None},
+                           **(pub.stats() if pub is not None else {})),
             "updated_at": datetime.now().isoformat(),
         }
+
+
+def _save_state_file() -> dict | None:
+    """Write live session state to JSON so --status can read it. Returns the dict written."""
+    try:
+        data = _state_snapshot()
         fd = os.open(STATE_PATH, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w") as f:
             json.dump(data, f, indent=2)
+        return data
     except Exception:
-        pass
+        return None
 
 def _cleanup_state_file():
     for p in (STATE_PATH, PID_PATH):
@@ -3376,7 +3625,8 @@ def show_tweak():
 # ===========================================================
 def _getch() -> str:
     try:
-        import termios, tty
+        import termios
+        import tty
         fd  = sys.stdin.fileno()
         old = termios.tcgetattr(fd)
         try:
@@ -3616,13 +3866,7 @@ def _edit_one_rule(old: StrategyRule):
             parts.append(("Mode",       mode_label))
             parts.append(("N value",    str(int(r.cond_value))))
             parts.append(("Event",      r.cond_trigger))
-        elif r.cond_type == "profit":
-            op_sym = dict(gte=">=", gt=">", lte="<=", lt="<").get(r.cond_mode, r.cond_mode)
-            parts.append(("Condition",  r.cond_type.title()))
-            parts.append(("Field",      r.cond_field))
-            parts.append(("Operator",   op_sym))
-            parts.append(("Value",      str(r.cond_value)))
-        elif r.cond_type == "bet":
+        elif r.cond_type == "profit" or r.cond_type == "bet":
             op_sym = dict(gte=">=", gt=">", lte="<=", lt="<").get(r.cond_mode, r.cond_mode)
             parts.append(("Condition",  r.cond_type.title()))
             parts.append(("Field",      r.cond_field))
@@ -4379,15 +4623,11 @@ def _print_summary():
     console.print(Rule("[bold cyan]Session Complete[/]"))
     console.print()
     if state._bets_this_sec > 0:
-        if state._bets_this_sec > state.peak_bps:
-            state.peak_bps = state._bets_this_sec
-        if state._bets_this_sec < state.low_bps:
-            state.low_bps = state._bets_this_sec
+        state.peak_bps = max(state.peak_bps, state._bets_this_sec)
+        state.low_bps = min(state.low_bps, state._bets_this_sec)
     if state._bets_this_min > 0:
-        if state._bets_this_min > state.peak_bpm:
-            state.peak_bpm = state._bets_this_min
-        if state._bets_this_min < state.low_bpm:
-            state.low_bpm = state._bets_this_min
+        state.peak_bpm = max(state.peak_bpm, state._bets_this_min)
+        state.low_bpm = min(state.low_bpm, state._bets_this_min)
 
     lo_bps = int(state.low_bps) if state.low_bps != float("inf") else 0
     lo_bpm = int(state.low_bpm) if state.low_bpm != float("inf") else 0
@@ -4419,7 +4659,7 @@ def _print_summary():
 # ===========================================================
 #  EXPORT + BACKTEST  (wolfbet v2.20.0 / v2.21.0)
 # ===========================================================
-def _read_session(session_id: int) -> Optional[dict]:
+def _read_session(session_id: int) -> dict | None:
     conn = _db_conn()
     conn.row_factory = sqlite3.Row
     try:
@@ -4608,7 +4848,7 @@ def _run_backtest(args) -> int:
     return 0
 
 
-def cmd_export(path: str, session_id: Optional[int] = None) -> int:
+def cmd_export(path: str, session_id: int | None = None) -> int:
     """--export: write one session (default: the latest) to PATH."""
     init_db()
     sid = session_id or _latest_session_id()
@@ -4990,6 +5230,43 @@ def cmd_analytics(since: str = None, until: str = None, lane: int = None):
                   "or --session-bets ID to drill into one.[/]\n")
 
 
+def _fmt_events_row(ev: dict | None) -> str:
+    """One-line Events summary for --status from the state file's events dict."""
+    if not ev or not ev.get("enabled"):
+        return "[dim]off[/]"
+    if not ev.get("running"):
+        return "[red]on, not running[/] [dim](check events_url / --events-check)[/]"
+    conn = "[green]yes[/]" if ev.get("connected") else "[red]no[/]"
+    line = (f"[green]on[/]  · sent [cyan]{ev.get('sent', 0)}[/]  · dropped "
+            f"[yellow]{ev.get('dropped', 0) + ev.get('overflow', 0)}[/]  · connected {conn}")
+    if ev.get("last_error"):
+        line += f"  · last error [red]{ev['last_error']}[/]"
+    return line
+
+
+def cmd_events_check() -> None:
+    """Ping the events Redis once with a 1 s timeout and print the result. Never prints credentials."""
+    load_config()
+    if not state.events_enabled:
+        console.print("  Events: off")
+        return
+    if not state.events_url:
+        console.print("  Events: on but no events_url is set")
+        return
+    shown = _redact_url(state.events_url)
+    try:
+        import redis
+    except ImportError:
+        console.print("  Events: redis package not installed (pip install -r requirements.txt)")
+        return
+    try:
+        redis.Redis.from_url(state.events_url, socket_connect_timeout=1,
+                             socket_timeout=1).ping()
+        console.print(f"  Events: Redis OK ({shown})")
+    except Exception as e:
+        console.print(f"  Events: Redis unreachable at {shown} ({type(e).__name__})")
+
+
 def cmd_status():
     if not os.path.exists(STATE_PATH):
         console.print("[yellow]No running session found.[/]")
@@ -5074,6 +5351,7 @@ def cmd_status():
     if delay:
         rows.append(("Bet Delay",     f"{delay}s"))
 
+    rows.append(("Events", _fmt_events_row(d.get("events"))))
     rows += [
         ("Balance",        f"{start_bal:.8f} → {cur_bal:.8f}"),
         ("Peak / Low",     f"[green]{hi_bal:.8f}[/] / [red]{lo_bal:.8f}[/]"),
@@ -5370,7 +5648,7 @@ def cmd_session_bets(session_id: int):
 
     loss_dist = dist["loss"]
     if loss_dist:
-        console.print(f"  [bold red]Loss Streaks[/]  (how many times each streak length occurred)")
+        console.print("  [bold red]Loss Streaks[/]  (how many times each streak length occurred)")
         t_loss = Table(box=box.SIMPLE, show_edge=False, padding=(0, 2))
         t_loss.add_column("Streak", style="bold red", justify="right")
         t_loss.add_column("Count", justify="right")
@@ -5389,7 +5667,7 @@ def cmd_session_bets(session_id: int):
 
     win_dist = dist["win"]
     if win_dist:
-        console.print(f"  [bold green]Win Streaks[/]  (how many times each streak length occurred)")
+        console.print("  [bold green]Win Streaks[/]  (how many times each streak length occurred)")
         t_win = Table(box=box.SIMPLE, show_edge=False, padding=(0, 2))
         t_win.add_column("Streak", style="bold green", justify="right")
         t_win.add_column("Count", justify="right")
@@ -5690,7 +5968,8 @@ def cmd_monitor():
     def _monitor_keys():
         while _monitor_running[0]:
             try:
-                import termios as _t, tty as _tty
+                import termios as _t
+                import tty as _tty
                 fd = sys.stdin.fileno()
                 old = _t.tcgetattr(fd)
                 try:
@@ -5856,6 +6135,8 @@ _CONFIG_SHOW_FIELDS = [
     ("proxy",                 "HTTP/HTTPS/SOCKS5 proxy URL (credentials masked)"),
     ("purge_days",            "Bet-row retention window in days (1-30)"),
     ("db_write_mode",         "Bet DB writer: async (default, batched) or sync (per-bet commit)"),
+    ("events_enabled",        "Send bets, status and lifecycle events to Redis for the dashboard"),
+    ("events_url",            "Redis URL for events (set via config-set or SHUFFLE_EVENTS_URL)"),
     ("custom_rules_text",     "Rule-Based custom rules"),
 ]
 _MONEY_FIELDS = ("base_bet", "max_profit", "max_loss", "stop_on_balance",
@@ -5866,6 +6147,8 @@ def _fmt_config_value(field: str, val) -> str:
     """Render a config value for --config-show. Proxy is always credential-masked."""
     if field == "proxy":
         return f"[cyan]{mask_proxy(val)}[/]" if val else "[dim]direct[/]"
+    if field == "events_url":
+        return f"[cyan]{_redact_url(val)}[/]" if val else "[dim]off[/]"
     if val is None:
         return "[dim]off[/]"
     if isinstance(val, bool):
@@ -6372,7 +6655,7 @@ def cmd_lanes_status(as_json: bool = False):
                           f"[dim](shufflectl restart {k})[/]")
 
 
-def _lane_code(lane: int, d: Optional[dict]) -> str:
+def _lane_code(lane: int, d: dict | None) -> str:
     """Which code a lane runs during an update: `new` (this installed version), `waiting for
     session end` (old code, a restart asked for), or `old`."""
     if d and d.get("code_version") == VERSION:
@@ -6542,7 +6825,7 @@ def _read_secret(kind: str) -> str:
     return secret
 
 
-def cmd_key(action: str, key_id: Optional[str] = None, label: Optional[str] = None,
+def cmd_key(action: str, key_id: str | None = None, label: str | None = None,
             kind: str = "key") -> int:
     """List, add, rotate or delete vault entries. No secret is ever printed or logged."""
     try:
@@ -6914,6 +7197,8 @@ def main():
                        help="Change saved config fields; a running daemon reloads live-safe ones via SIGHUP")
     group.add_argument("--benchmark", nargs="?", type=int, const=20, metavar="N",
                        help="Time N read-only GetMyProfile requests (default 20, 3-200); no bets")
+    group.add_argument("--events-check", action="store_true",
+                       help="Ping the events Redis (1 s timeout) and report")
     group.add_argument("--diagnose", action="store_true",
                        help="Bottleneck analysis of the running session (reads the state file)")
     group.add_argument("--cleanup", nargs="?", type=int, const=-1, metavar="DAYS",
@@ -7029,6 +7314,9 @@ def main():
     if args.config_set:
         cmd_config_set(args.config_set)
         return
+    if args.events_check:
+        cmd_events_check()
+        return
     if args.diagnose:
         cmd_diagnose()
         return
@@ -7125,6 +7413,8 @@ def main():
         _stop_bet_writer()
         _db_save_session()
         _save_state_file()
+        _emit_session_end()
+        _stop_events()
         _cleanup_state_file()
         sys.exit(0)
 
@@ -7148,6 +7438,7 @@ def main():
     _startup_purge()
     if state.db_write_mode == "async":
         _start_bet_writer()
+    _start_events()
     threading.Thread(target=_retention_worker, daemon=True, name="Retention").start()
 
     t_bet = threading.Thread(target=betting_loop, daemon=True, name="BettingLoop")
@@ -7164,13 +7455,13 @@ def main():
     # -- DAEMON MODE --
     if args.daemon:
         console.print(f"[bold green]Daemon started[/]  PID={os.getpid()}  Session #{state.session_id}  Game: {state.game}")
-        console.print(f"[dim]  Check status:  shufflectl status[/]")
-        console.print(f"[dim]  Stop:          shufflectl stop[/]")
-        console.print(f"[dim]  Logs:          tail -f ~/.shuffle_logs/shuffle.log[/]")
+        console.print("[dim]  Check status:  shufflectl status[/]")
+        console.print("[dim]  Stop:          shufflectl stop[/]")
+        console.print("[dim]  Logs:          tail -f ~/.shuffle_logs/shuffle.log[/]")
         try:
             while state.running:
                 time.sleep(2)
-                _save_state_file()
+                _events_tick(_save_state_file())
         except KeyboardInterrupt:
             pass
         state.running = False
@@ -7179,6 +7470,8 @@ def main():
         logger.warning("DAEMON EXIT  session=%d  bets=%d  profit=%+.8f  reason=%s",
                        state.session_id, state.total_bets, state.profit, state.status)
         _save_state_file()
+        _emit_session_end()
+        _stop_events()
         _cleanup_state_file()
         _print_summary()
         return
@@ -7203,6 +7496,7 @@ def main():
             sys.stdout.write("\033[H")
             sys.stdout.write(build_dashboard_screen())
             sys.stdout.flush()
+            _events_tick()
             time.sleep(0.5)
 
         sys.stdout.write("\033[H")
@@ -7230,6 +7524,8 @@ def main():
 
     _stop_bet_writer()
     _db_save_session()
+    _emit_session_end()
+    _stop_events()
     _cleanup_state_file()
     _print_summary()
 

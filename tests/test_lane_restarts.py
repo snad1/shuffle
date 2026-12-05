@@ -71,13 +71,14 @@ def test_every_setting_has_one_class():
 
 def test_the_derived_lists_are_what_they_were_less_the_write_mode():
     assert go._LIVE_RELOAD_KEYS == {
-        "base_bet", "basebet_pct", "bet_delay", "custom_rules_text",
+        "base_bet", "basebet_pct", "bet_delay", "custom_rules_text", "events_enabled", "events_url",
         "max_bets", "max_loss", "max_profit", "max_wins",
         "milestone_bets", "milestone_losses", "milestone_profit", "milestone_wins",
         "profit_increment", "profit_threshold", "proxy", "purge_days", "recurring",
         "recurring_delay", "stop_on_balance", "streak_delay_bets", "streak_delay_loss",
         "streak_delay_win", "streak_reset_delay", "streak_reset_losses", "streakbet_loss"}
-    assert go._LANE_FORBIDDEN_KEYS == {"bearer_token", "db_write_mode", "game", "purge_days"}
+    assert go._LANE_FORBIDDEN_KEYS == {
+        "bearer_token", "db_write_mode", "events_enabled", "events_url", "game", "purge_days"}
 
 
 def test_a_base_restart_only_change_names_every_lane(capsys):
