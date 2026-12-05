@@ -18,8 +18,9 @@ from types import SimpleNamespace
 import pytest
 
 import shuffle as sh
-from tg import engine as tg_engine, handlers as h
 from core.database import init_db
+from tg import engine as tg_engine
+from tg import handlers as h
 from tg.database import load_user_config, save_user_config, user_db_path
 
 
@@ -180,9 +181,7 @@ def test_config_set_scope(monkeypatch):
     monkeypatch.setattr(sh, "_apply_proxy_to_session", lambda: None)
     sh.cmd_config_set(["piscope=run"])
     assert json.load(open(sh.CONFIG_PATH))["profit_increment_scope"] == "run"
-    with pytest.raises(SystemExit) as e:
-        sh.cmd_config_set(["profit_increment_scope=forever"])
-    assert e.value.code == 2
+    assert sh.cmd_config_set(["profit_increment_scope=forever"]) == 2
 
 
 def test_config_show_prints_scope(capsys):
@@ -385,7 +384,6 @@ def test_tg_session_scope_keeps_no_run_file(tg_engine_factory):
 
 
 def test_tg_run_scope_sums_every_slot(tg_engine_factory):
-    from core.database import init_db
 
     e = _tg_configured(tg_engine_factory, profit_increment_scope="run")
     init_db(e.db_path)
@@ -420,7 +418,6 @@ def test_tg_bump_survives_a_second_slot(tg_engine_factory):
 
 
 def test_tg_resume_restores_bumps_once(tg_engine_factory):
-    from core.database import init_db
 
     e = _tg_configured(tg_engine_factory, profit_increment_scope="run")
     init_db(e.db_path)

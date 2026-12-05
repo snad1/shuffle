@@ -11,10 +11,10 @@ import signal
 import sqlite3
 
 import pytest
-
-import shuffle as sh
 from shared.core.lanes import LANE_BUDGET_REASON
 from shared.core.session_rules import should_restart
+
+import shuffle as sh
 
 from .fakes import FakeCasino
 
@@ -93,7 +93,7 @@ def test_apply_lane_range(bad):
 
 def test_lane_applied_before_status(monkeypatch):
     seen = []
-    monkeypatch.setattr(sh, "cmd_status", lambda: seen.append(sh.STATE_PATH))
+    monkeypatch.setattr(sh, "cmd_status", lambda **k: seen.append(sh.STATE_PATH))
     monkeypatch.setattr(sh.sys, "argv", ["shuffle.py", "--status", "--lane", "2"])
     sh.main()
     assert seen == [sh.lane_path(sh._BASE_STATE_PATH, 2)]
@@ -263,9 +263,8 @@ def test_config_set_lane_split(no_signals):
 def test_config_set_bad_lane_pair_exits(pair, no_signals):
     _config()
     before = open(sh.CONFIG_PATH).read()
-    with pytest.raises(SystemExit) as ex:
-        _run(sh.cmd_config_set, [pair])
-    assert ex.value.code == 2
+    with sh.console.capture():
+        assert sh.cmd_config_set([pair]) == 2
     assert open(sh.CONFIG_PATH).read() == before
 
 

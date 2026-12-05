@@ -42,12 +42,7 @@ def config(cli_state):
 
 
 def _set(pairs) -> int:
-    """shuffle's config-set exits on a refusal and returns on success: give one exit code."""
-    try:
-        go.cmd_config_set(pairs)
-    except SystemExit as e:
-        return e.code
-    return 0
+    return go.cmd_config_set(pairs)
 
 
 def _lanes(path) -> dict:

@@ -214,7 +214,7 @@ def test_cli_analytics_and_lane_dispatch(monkeypatch):
     sh.main()
     monkeypatch.setattr(sh.sys, "argv", ["shuffle.py", "--stats", "--lane", "3"])
     sh.main()
-    assert calls == [("a", {"since": "2026-11-13 14:00", "until": None, "lane": 2}),
+    assert calls == [("a", {"since": "2026-11-13 14:00", "until": None, "lane": 2, "as_json": False}),
                      ("s", {"since": None, "until": None, "lane": 3, "as_json": False, "before": None})]
 
 

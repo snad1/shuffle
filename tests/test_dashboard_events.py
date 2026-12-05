@@ -456,9 +456,7 @@ def test_config_round_trip_and_a_saved_url_beats_the_env(cfg, monkeypatch):
 def test_config_set_bad_url_exits_2_and_keeps_the_file(cfg):
     _write_config(currency="usdt", events_enabled=False, events_url=None)
     before = open(sh.CONFIG_PATH).read()
-    with pytest.raises(SystemExit) as exc:
-        sh.cmd_config_set(["events_url=http://10.0.0.5:6379"])
-    assert exc.value.code == 2
+    assert sh.cmd_config_set(["events_url=http://10.0.0.5:6379"]) == 2
     assert open(sh.CONFIG_PATH).read() == before
     assert "Mutation failed" in cfg.out.getvalue()
 

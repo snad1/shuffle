@@ -668,15 +668,13 @@ def test_config_set_writes_disk_and_signals_daemon(monkeypatch):
 @pytest.mark.parametrize("pairs", [["bearer_token=x"], ["nosuch=1"], ["noequals"], ["maxloss=abc"]])
 def test_config_set_refusals_exit_2(pairs):
     _save_min_config()
-    with pytest.raises(SystemExit) as ex:
-        _run(sh.cmd_config_set, pairs)
-    assert ex.value.code == 2
+    with sh.console.capture():
+        assert sh.cmd_config_set(pairs) == 2
 
 
 def test_config_set_without_config_exits_1():
-    with pytest.raises(SystemExit) as ex:
-        _run(sh.cmd_config_set, ["maxprofit=1"])
-    assert ex.value.code == 1
+    with sh.console.capture():
+        assert sh.cmd_config_set(["maxprofit=1"]) == 1
 
 
 def test_argparse_version_and_dispatch(monkeypatch, capsys):
@@ -686,16 +684,20 @@ def test_argparse_version_and_dispatch(monkeypatch, capsys):
     assert f"Shuffle AutoBot v{sh.VERSION}" in capsys.readouterr().out
     calls = []
     for flag, fn in [("--config-show", "cmd_config_show"), ("--diagnose", "cmd_diagnose")]:
-        monkeypatch.setattr(sh, fn, lambda *a, _f=fn: calls.append((_f, a)))
+        monkeypatch.setattr(sh, fn, lambda *a, _f=fn, **k: calls.append((_f, a)))
         monkeypatch.setattr(sh.sys, "argv", ["shuffle.py", flag])
         sh.main()
     monkeypatch.setattr(sh, "cmd_benchmark", lambda n, lanes=None: calls.append(("bench", n)))
     monkeypatch.setattr(sh, "cmd_cleanup", lambda d: calls.append(("clean", d)))
-    monkeypatch.setattr(sh, "cmd_config_set", lambda p: calls.append(("set", p)))
-    for argv in (["--benchmark"], ["--benchmark", "7"], ["--cleanup"], ["--cleanup", "4"],
-                 ["--config-set", "a=1", "b=2"]):
+    monkeypatch.setattr(sh, "cmd_config_set",
+                        lambda p, dry_run, as_json: calls.append(("set", p)) or 0)
+    for argv in (["--benchmark"], ["--benchmark", "7"], ["--cleanup"], ["--cleanup", "4"]):
         monkeypatch.setattr(sh.sys, "argv", ["shuffle.py", *argv])
         sh.main()
+    monkeypatch.setattr(sh.sys, "argv", ["shuffle.py", "--config-set", "a=1", "b=2"])
+    with pytest.raises(SystemExit) as ex:
+        sh.main()
+    assert ex.value.code == 0
     assert calls == [("cmd_config_show", ()), ("cmd_diagnose", ()), ("bench", 20), ("bench", 7),
                      ("clean", None), ("clean", 4), ("set", ["a=1", "b=2"])]
 

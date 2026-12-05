@@ -1,5 +1,20 @@
 # Changelog
 
+## CLI v1.21.0 - reads as JSON, config schema and dry run (2026-12-05)
+
+- `--json` now works with `--status`, `--config-show`, `--analytics` (with `--since`, `--until`, `--lane`), `--last-bets N` and `--session-bets ID`, as it did with `--stats` and `--lanes-status`: one `{"v":1,...}` document on stdout in WolfBet's shape, for the dashboard. The contracts are `casino-dashboard/contracts/schemas/shuffle-cli-*-v1.json`.
+- shuffle's documents add what WolfBet's lack: the game and the casino's result text on each bet, the game on a session, and `multiplier_target`, `dice_target` and `dice_condition` in the state.
+- Config: the bearer token shows only whether it is set and its ends; the proxy and events URL carry no user or password. A lane with its own vault key shows it as `lane_overrides.K.key_ref`.
+- Empty and failed reads answer `{"v":1,"error":{"code","message"}}` with WolfBet's codes and exit codes: `state_unreadable` (exit 1), `no_config` (exit 1), `no_database`, `session_not_found`, `invalid_window`. A lane with no state file is `{"running":false,"state":null}`. A read with no database creates none.
+- `--config-schema` prints every key `--config-set` accepts as one document: type, choices, min and max (and whether out-of-range input is clamped), aliases, default, whether a running lane reloads it live, whether a lane may override it, and its help text; plus the lane count, split and override rules.
+- `--dry-run --config-set KEY=VALUE ...` validates the pairs exactly as a real set does and shows what would change (base keys, values derived from them such as `dice_target`, lane overrides, clamp warnings), writing and signalling nothing. With `--json` it is one document; errors use the codes `credentials_refused`, `invalid_argument`, `invalid_lane_override`, `invalid_value` and `no_config`, with the exit codes the real set uses.
+- Fix: `--config-set` now validates every pair before it writes any. A bad base pair after lane pairs (`lane2.maxloss=1 maxloss=abc`) used to save the lane pairs and signal the lane before failing; now nothing is saved and no lane is signalled.
+- The terminal output of every command is unchanged, except that an unreadable state file makes `--status` exit 1.
+
+### Tests
+- `tests/test_cli_json_documents.py`: terminal output against snapshots taken before the change, each document one valid line with no secret, seeded values, every error code and exit, no database created by a read, contract fixtures equal to the dashboard's.
+- `tests/test_config_schema_dry_run.py`: real config-set output against snapshots, schema keys against the config-set tables, choices, clamps and minimums, dry run writes and signals nothing and fails as the real set does, a refused pair after lane pairs writes nothing, the CLI as a subprocess.
+
 ## CLI v1.20.0 - dashboard events (2026-12-05)
 
 shuffle can stream what it does to the dashboard's Redis, using the shared event publisher (`casino-shared[events]`). Off by default; with it off, `redis` is never imported and no thread starts.

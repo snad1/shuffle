@@ -8,14 +8,13 @@ import io
 import json
 import logging
 import os
-import signal
 import sys
 from pathlib import Path
 
 import pytest
+from shared.core.vault import Vault
 
 import shuffle as go
-from shared.core.vault import Vault
 
 TOKEN = "shuffle-main-token-0123456789abcdef"
 FRIEND = "shuffle-friend-token-fedcba9876543210"
@@ -66,12 +65,7 @@ def _items(**lanes) -> dict:
 
 
 def _set(pairs) -> int:
-    """shuffle's config-set exits on a refusal and returns on success: give one exit code."""
-    try:
-        go.cmd_config_set(pairs)
-    except SystemExit as e:
-        return e.code
-    return 0
+    return go.cmd_config_set(pairs)
 
 
 def _stdin(monkeypatch, text):
