@@ -20,8 +20,10 @@ def bot_token() -> str:
 APP_ENV   = os.environ.get("APP_ENV", "production")
 BOT_TOKEN = bot_token()
 DATA_DIR  = os.environ.get("SHUFFLE_TG_DATA", os.path.expanduser("~/.shufflebot_tg"))
-WEB_URL   = os.environ.get("SHUFFLE_WEB_URL", "")          # e.g. http://IP:8001
-WEB_SECRET = os.environ.get("SHUFFLE_WEB_SECRET_KEY", "")   # must match web app
+
+# Dashboard sign-in for /web: no link is sent until both are set.
+DASHBOARD_URL    = os.environ.get("SHUFFLE_DASHBOARD_URL", "")          # e.g. https://dash.example.com
+DASHBOARD_SECRET = os.environ.get("SHUFFLE_TG_DASHBOARD_SECRET", "")    # the dashboard's tg_login_secret
 
 # ── API ──────────────────────────────────────────────────
 API_URL = "https://shuffle.com/main-api/graphql/api/graphql"

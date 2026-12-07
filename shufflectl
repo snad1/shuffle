@@ -22,7 +22,7 @@ DB="$HOME/.shuffle_autobot.db"
 SCRIPT_NAME="shufflectl"
 # Grep-parsed by update / refresh / doctor to spot an installed copy older
 # than the repo copy: keep the format `SHUFFLECTL_VERSION=X.Y`.
-SHUFFLECTL_VERSION=1.9
+SHUFFLECTL_VERSION=1.10
 
 usage() {
     echo ""
@@ -51,9 +51,9 @@ usage() {
     echo "    shufflectl doctor [--fix] [--yes]     Health check; --fix applies safe fixes"
     echo ""
     echo "  BATCH:"
-    echo "    shufflectl start-all   Start CLI Bot + Telegram Bot + Web Admin"
-    echo "    shufflectl stop-all    Stop  CLI Bot + Telegram Bot + Web Admin"
-    echo "    shufflectl status-all  Show status of all three services"
+    echo "    shufflectl start-all   Start CLI Bot + Telegram Bot"
+    echo "    shufflectl stop-all    Stop  CLI Bot + Telegram Bot"
+    echo "    shufflectl status-all  Show status of both services"
     echo ""
     echo "  SHORTCUTS:"
     echo "    shufflectl interactive Start daemon + attach monitor in one command"
@@ -94,14 +94,8 @@ usage() {
     echo "    shufflectl tg logs     Stream Telegram bot logs"
     echo "    shufflectl tg logs-full Show last 200 TG bot log lines"
     echo ""
-    echo "  WEB ADMIN:"
-    echo "    shufflectl web install  Install web admin dashboard"
-    echo "    shufflectl web start    Start web app"
-    echo "    shufflectl web stop     Stop web app"
-    echo "    shufflectl web restart  Restart web app"
-    echo "    shufflectl web status   Show web app status"
-    echo "    shufflectl web logs     Stream web app logs"
-    echo "    shufflectl web update   Update web app files"
+    echo "  OLD WEB (removed: the dashboard replaces it):"
+    echo "    shufflectl web remove  Stop, disable and delete a leftover old-web unit"
     echo ""
 }
 
@@ -1148,7 +1142,7 @@ cmd_update() {
     # Restart=always respawns a stopped bot; on-failure keeps a stop stopped.
     # The CLI unit also gets Nice=-5 + IO priority. Both edits are idempotent.
     local _sd_reload=0 _unit _unit_path
-    for _unit in "${SERVICE}.service" "${TG_SERVICE}.service" "${WEB_SERVICE}.service" "${LANE_SERVICE}@.service"; do
+    for _unit in "${SERVICE}.service" "${TG_SERVICE}.service" "${LANE_SERVICE}@.service"; do
         _unit_path="$SYSTEMD_DIR/$_unit"
         [ -f "$_unit_path" ] || continue
         if grep -q '^Restart=always$' "$_unit_path"; then
@@ -1175,18 +1169,6 @@ cmd_update() {
     done
     if [ "$_sd_reload" = "1" ]; then
         systemctl --user daemon-reload 2>/dev/null || true
-    fi
-
-    # Update web app if installed
-    if [ -d "$WEB_DIR" ] && [ -d "web" ]; then
-        mkdir -p "$WEB_DIR/web"
-        cp -r web/* "$WEB_DIR/web/" 2>/dev/null || true
-        [ -f "web/requirements.txt" ] && cp web/requirements.txt "$WEB_DIR/requirements.txt"
-        "$WEB_DIR/venv/bin/pip" install --quiet -r "$WEB_DIR/requirements.txt" 2>/dev/null || true
-        if systemctl --user is-active --quiet "$WEB_SERVICE" 2>/dev/null; then
-            systemctl --user restart "$WEB_SERVICE"
-            echo "Web admin updated + restarted."
-        fi
     fi
 
     # Auto-restart TG bot if running
@@ -1305,9 +1287,6 @@ cmd_start_all() {
     echo "Starting all services..."
     cmd_start 2>/dev/null || true
     cmd_tg start 2>/dev/null || true
-    if systemctl --user list-unit-files "$WEB_SERVICE.service" &>/dev/null; then
-        systemctl --user start "$WEB_SERVICE" 2>/dev/null || true
-    fi
     echo ""
     cmd_status_all
 }
@@ -1340,85 +1319,53 @@ cmd_status_all() {
         echo "  Telegram Bot: ○ stopped"
     fi
 
-    if systemctl --user is-active --quiet "$WEB_SERVICE" 2>/dev/null; then
-        echo "  Web Admin:    ● RUNNING"
-    else
-        echo "  Web Admin:    ○ stopped"
+    if web_installed; then
+        echo "  Old web:      leftover unit (shufflectl web remove)"
     fi
 
     echo ""
 }
 
+web_installed() {
+    [ -f "$SYSTEMD_DIR/$WEB_SERVICE.service" ]
+}
+
+# The dashboard's address from the file its install.sh writes; empty when it is not installed.
+dash_url() {
+    local conf="$HOME/.config/casino-dashboard/dash.env" DASH_HOST=""
+    if [ -f "$conf" ]; then
+        # shellcheck disable=SC1090
+        DASH_HOST=$(. "$conf" >/dev/null 2>&1; echo "${DASH_HOST:-}")
+    fi
+    [ -n "$DASH_HOST" ] && echo "https://$DASH_HOST"
+    return 0
+}
+
+web_pointer() {
+    local url
+    url=$(dash_url)
+    if [ -n "$url" ]; then
+        echo "The old web was removed: use the dashboard at $url (Telegram users: send /web to the bot)."
+    else
+        echo "The old web was removed: install the dashboard (casino-dashboard/deploy/install.sh)."
+    fi
+}
+
 cmd_web() {
-    local action="${1:-status}"
-    case "$action" in
-        install)
-            if [ -f "web/install.sh" ]; then
-                bash web/install.sh --repo "$(pwd)" "${@:2}"
-            else
-                echo "web/install.sh not found. Run from the repo directory."
-                exit 1
-            fi
-            ;;
-        start)
-            systemctl --user start "$WEB_SERVICE"
-            sleep 1
-            if systemctl --user is-active --quiet "$WEB_SERVICE"; then
-                echo "Web admin started."
-            else
-                echo "Failed to start. Check: shufflectl web logs"
-                exit 1
-            fi
-            ;;
-        stop)
-            systemctl --user stop "$WEB_SERVICE"
-            echo "Web admin stopped."
-            ;;
-        restart)
-            systemctl --user restart "$WEB_SERVICE"
-            sleep 1
-            if systemctl --user is-active --quiet "$WEB_SERVICE"; then
-                echo "Web admin restarted."
-            else
-                echo "Failed to restart. Check: shufflectl web logs"
-                exit 1
-            fi
-            ;;
-        status)
-            echo ""
-            echo "── Web Admin Status ──"
-            systemctl --user status "$WEB_SERVICE" --no-pager 2>/dev/null || echo "  Service not running"
-            ;;
-        logs)
-            journalctl --user -u "$WEB_SERVICE" -f --no-pager
-            ;;
-        logs-full)
-            journalctl --user -u "$WEB_SERVICE" -n 200 --no-pager
-            ;;
-        update)
-            if [ -d "web" ]; then
-                echo "Updating web app files..."
-                mkdir -p "$HOME/shuffle-web/web"
-                cp -r web/* "$HOME/shuffle-web/web/" 2>/dev/null || true
-                [ -f "web/requirements.txt" ] && cp web/requirements.txt "$HOME/shuffle-web/requirements.txt"
-                [ -f "$HOME/shuffle-web/.env" ] || cp "$HOME/shuffle-web/.env.example" "$HOME/shuffle-web/.env" 2>/dev/null || true
-                "$HOME/shuffle-web/venv/bin/pip" install --quiet -r "$HOME/shuffle-web/requirements.txt" 2>/dev/null || true
-                if systemctl --user is-active --quiet "$WEB_SERVICE" 2>/dev/null; then
-                    systemctl --user restart "$WEB_SERVICE"
-                    sleep 1
-                    echo "Web admin updated + restarted."
-                else
-                    echo "Web admin updated. Start with: shufflectl web start"
-                fi
-            else
-                echo "No web/ directory found."
-                exit 1
-            fi
-            ;;
-        *)
-            echo "Usage: shufflectl web [install|start|stop|restart|status|logs|logs-full|update]"
-            ;;
-    esac
+    web_pointer
+    [ "${1:-}" = "remove" ] || return 0
+    if ! web_installed; then
+        echo "The old web is not installed; nothing to remove."
+        return 0
+    fi
+    systemctl --user stop "$WEB_SERVICE" 2>/dev/null || true
+    systemctl --user disable "$WEB_SERVICE" 2>/dev/null || true
+    rm -f "$SYSTEMD_DIR/$WEB_SERVICE.service"
+    systemctl --user daemon-reload 2>/dev/null || true
+    echo "Old web unit stopped, disabled and deleted."
+    if [ -d "$WEB_DIR" ]; then
+        echo "Its data stays in $WEB_DIR; delete it by hand once you no longer need it."
+    fi
 }
 
 # ── Dispatch ──────────────────────────────────────────

@@ -1,6 +1,6 @@
-# Shuffle AutoBot v1.13.0 + Telegram Bot v1.10.1 + Web Admin v0.1
+# Shuffle AutoBot v1.13.0 + Telegram Bot v1.13.0
 
-High-speed multi-game auto-betting engine for Shuffle.com (Limbo + Dice) with a live terminal dashboard, a Telegram bot, and a web admin panel. Uses GraphQL API with Bearer token auth and curl_cffi Chrome TLS fingerprinting for server deployments.
+High-speed multi-game auto-betting engine for Shuffle.com (Limbo + Dice) with a live terminal dashboard, and a Telegram bot; the casino dashboard is its web interface. Uses GraphQL API with Bearer token auth and curl_cffi Chrome TLS fingerprinting for server deployments.
 
 ---
 
@@ -162,8 +162,8 @@ shufflectl config-set lane3.key_ref=friend-a lane3.currency=trx lane3.proxy_ref=
 shufflectl diagnose         # Bottleneck analysis of the running session
 shufflectl benchmark [N] [--lanes M]  # Time N probe requests
 shufflectl doctor [--fix] [--yes]  # Health check; --fix applies safe fixes
-shufflectl start-all        # Start CLI Bot + Telegram Bot + Web Admin
-shufflectl stop-all         # Stop  CLI Bot + Telegram Bot + Web Admin
+shufflectl start-all        # Start CLI Bot + Telegram Bot
+shufflectl stop-all         # Stop  CLI Bot + Telegram Bot
 shufflectl status-all       # Show status of all three services
 shufflectl config-set KEY=VALUE ...  # Change saved keys; a running daemon reloads
 shufflectl analytics [--since DATE] [--until DATE] [--lane K]  # Aggregates: by game, strategy, lane, top 5
@@ -185,13 +185,8 @@ shufflectl tg restart     # Restart TG bot
 shufflectl tg status      # Check TG bot status
 shufflectl tg logs        # Stream TG bot logs
 
-# Web admin
-shufflectl web start      # Start web app
-shufflectl web stop       # Stop web app
-shufflectl web restart    # Restart web app
-shufflectl web status     # Show web app status
-shufflectl web logs       # Stream web app logs
-shufflectl web update     # Update web app files
+# Old web
+shufflectl web remove     # Delete a leftover old-web unit (its data folder stays)
 ```
 
 ---
@@ -226,36 +221,15 @@ The Telegram bot (`shuffle/tg/`) provides the same engine via Telegram commands.
 | `/update` | Pull the latest code and restart the bot (owner only) |
 | `/tweak <param> <value>` | Change a setting of a running session (e.g. `/tweak delay 0.1`) |
 | `/diagnose` | Bottleneck analysis of a running session |
-| `/web` | Open web dashboard |
+| `/web` | Dashboard sign-in link (one use, 5 minutes) |
 | `/benchmark` | Test API response speed |
 | `/runreset` | Start a new run total for `piscope run` (asks to confirm; stop sessions first) |
 
 ---
 
-## Web Admin Dashboard
+## Web dashboard
 
-The web admin (`shuffle/web/`) provides a browser-based dashboard for monitoring users, sessions, and system health.
-
-### Setup
-
-```bash
-# Server
-cd ~/shuffle && chmod +x web/install.sh
-web/install.sh --domain your-domain.com
-
-# Or via shufflectl
-shufflectl web start
-```
-
-### Features
-
-- Admin dashboard with platform stats and system metrics
-- User management (view, tier, block/unblock)
-- Session detail with interactive balance charts (TradingView)
-- Live log streaming via WebSocket
-- Audit log for all admin actions
-- Dark mode toggle
-- Telegram user deep-link auth
+The old per-bot web admin was removed: the casino dashboard replaces it. `/web` in Telegram sends a one-use dashboard sign-in link once `SHUFFLE_DASHBOARD_URL` and `SHUFFLE_TG_DASHBOARD_SECRET` (the dashboard's `tg_login_secret`) are set in the bot's env. `shufflectl web remove` deletes a leftover old-web unit and keeps its data folder.
 
 ---
 
