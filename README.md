@@ -278,7 +278,7 @@ Auth header: `Authorization: Bearer <token>` (from browser DevTools)
 | `shuffle.py` | Main bot (single file) |
 | `~/.shuffle_autobot.db` | SQLite database (sessions + bets) |
 | `~/.shuffle_autobot.json` | Saved config for `--resume` |
-| `~/.shuffle_presets.json` | Named strategy presets |
+| `~/.shuffle_presets.json.imported` | Old presets file, kept after its presets moved into the config's `presets` block |
 | `~/.shuffle_logs/shuffle.log` | Daily rotating log (30 days) |
 | `~/.shuffle_autobot_live.json` | Live state for `--status` / `--monitor` |
 | `~/.shuffle_autobot.pid` | PID file for `--stop` |
