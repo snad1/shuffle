@@ -468,14 +468,14 @@ def test_preset_round_trip_with_streak_tuples():
     s.streak_delay_loss, s.streakbet_loss = (3, 0.5), (0, 0.0)
     s.recurring, s.recurring_delay, s.purge_days, s.db_write_mode = True, 30, 9, "sync"
     sh.save_preset("p1")
-    with open(sh.PRESET_PATH) as f:
-        raw = json.load(f)["p1"]
+    with open(sh.CONFIG_PATH) as f:
+        raw = json.load(f)["presets"]["p1"]
     assert raw["streak_delay_loss"] == "3:0.5" and raw["streakbet_loss"] is None
     assert raw["recurring"] is True
+    assert "purge_days" not in raw and "db_write_mode" not in raw
     sh.state = sh.BotState()
     assert sh.load_preset("p1")
     assert sh.state.streak_delay_loss == (3, 0.5) and sh.state.streakbet_loss == (0, 0.0)
-    assert sh.state.purge_days == 9 and sh.state.db_write_mode == "sync"
 
 
 def test_sighup_reload_applies_proxy_and_purge(monkeypatch):
