@@ -199,7 +199,7 @@ DRAIN_PATH   = os.environ.get("SHUFFLE_DRAIN_PATH", os.path.expanduser("~/.shuff
 PAUSE_PATH   = os.environ.get("SHUFFLE_PAUSE_PATH", os.path.expanduser("~/.shuffle_autobot.paused"))
 SHUFFLECTL   = os.environ.get("SHUFFLE_SHUFFLECTL", os.path.expanduser("~/.local/bin/shufflectl"))
 LOG_DIR      = os.path.expanduser("~/.shuffle_logs")
-VERSION      = "1.24.0"
+VERSION      = "1.25.0"
 MIN_BET      = 0.001   # Shuffle minimum bet
 APP_ENV      = os.environ.get("APP_ENV", "production")
 
@@ -6941,7 +6941,7 @@ def _write_lane_plan(lp: dict) -> None:
 
 
 def cmd_lane_add(name: str, src=None) -> int:
-    """Add one enabled lane named `name`, copying lane `src`'s overrides (lane 1: none)."""
+    """Add one enabled lane named `name`, copying lane `src`'s overrides."""
     src = 1 if src is None else int(src)
     name = (name or "").strip()
     if not LANE_NAME_RE.match(name):
@@ -6965,7 +6965,7 @@ def cmd_lane_add(name: str, src=None) -> int:
     if lane > LANE_ID_MAX:
         console.print(f"[red]Lane ids run out at {LANE_ID_MAX}: removed ids are never reused.[/]")
         return 2
-    overrides = dict(reg[src]["overrides"]) if src > 1 else {}
+    overrides = dict(reg[src]["overrides"])
     reg[lane] = {"name": name, "enabled": True, "overrides": overrides}
     _save_lane_registry(raw, reg, lane + 1)
     copied = f" with lane {src}'s overrides" if overrides else ""
@@ -7414,7 +7414,7 @@ def _config_schema_data() -> dict:
     return {"keys": keys,
             "lanes": {"count": {"min": 1, "max": lanes_max(_read_config_raw() or {})},
                       "split": {"choices": list(LANE_SPLIT_MODES)},
-                      "override_lanes": {"min": 2, "max": LANE_ID_MAX},
+                      "override_lanes": {"min": 1, "max": LANE_ID_MAX},
                       "unset_values": list(LANE_UNSET_VALUES),
                       "presets": {"name_pattern": PRESET_NAME_RE.pattern}}}
 

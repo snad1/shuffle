@@ -256,7 +256,7 @@ def test_config_set_lane_split(no_signals):
 
 @pytest.mark.parametrize("pair", [
     "lane2.currency=zzz", "lane2.proxy=socks5://u:pw@10.0.0.1:1080", "lane2.purge_days=5",
-    "lane2.db_write_mode=sync", "lane2.bearer_token=x", "lane1.max_wins=3",
+    "lane2.db_write_mode=sync", "lane2.bearer_token=x", "lane0.max_wins=3",
     "lane100.max_wins=3", "lanes=0", "lanes=x", "lane_split=half", "lane2.lane_split=bet",
     "lane2.max_wins=abc",
 ])
