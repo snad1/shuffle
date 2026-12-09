@@ -215,7 +215,7 @@ def test_an_older_casino_shared_is_named_instead_of_a_traceback(tmp_path):
     r = subprocess.run([sys.executable, bot, "--help"], cwd=str(tmp_path), env=env,
                        capture_output=True, text=True, timeout=60)
     assert r.returncode == 1
-    assert r.stderr.strip() == "casino-shared 0.16.0 or newer is needed: run shufflectl update"
+    assert r.stderr.strip() == "casino-shared 0.20.0 or newer is needed: run shufflectl update"
 
 
 def test_the_lanes_table_shows_live_stopped_and_unreadable_lanes(config, monkeypatch, capsys):
