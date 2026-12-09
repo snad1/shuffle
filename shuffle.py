@@ -23,6 +23,8 @@ import threading
 import time
 from collections import deque
 from datetime import datetime, timedelta
+from importlib import import_module
+from importlib.util import find_spec
 from logging.handlers import TimedRotatingFileHandler
 
 from shared.core.database import (
@@ -102,6 +104,7 @@ try:
         split_registry_pairs,
         take_drain,
     )
+    from shared.core.lazy import LazyGlobal
     from shared.core.vault import (
         KEY_ID_RE,
         Vault,
@@ -111,8 +114,23 @@ try:
         vault_secret,
     )
 except ImportError:
-    print("casino-shared 0.16.0 or newer is needed: run shufflectl update", file=sys.stderr)
+    print("casino-shared 0.20.0 or newer is needed: run shufflectl update", file=sys.stderr)
     sys.exit(1)
+
+# Loaded on first use: a short read such as --status --json never needs them.
+requests = LazyGlobal(globals(), "requests", lambda: import_module("requests"))
+box = LazyGlobal(globals(), "box", lambda: import_module("rich.box"))
+Align = LazyGlobal(globals(), "Align", lambda: import_module("rich.align").Align)
+Console = LazyGlobal(globals(), "Console", lambda: import_module("rich.console").Console)
+Group = LazyGlobal(globals(), "Group", lambda: import_module("rich.console").Group)
+Layout = LazyGlobal(globals(), "Layout", lambda: import_module("rich.layout").Layout)
+escape = LazyGlobal(globals(), "escape", lambda: import_module("rich.markup").escape)
+Panel = LazyGlobal(globals(), "Panel", lambda: import_module("rich.panel").Panel)
+Confirm = LazyGlobal(globals(), "Confirm", lambda: import_module("rich.prompt").Confirm)
+Prompt = LazyGlobal(globals(), "Prompt", lambda: import_module("rich.prompt").Prompt)
+Rule = LazyGlobal(globals(), "Rule", lambda: import_module("rich.rule").Rule)
+Table = LazyGlobal(globals(), "Table", lambda: import_module("rich.table").Table)
+Text = LazyGlobal(globals(), "Text", lambda: import_module("rich.text").Text)
 from shared.core.run_increment import (
     PROFIT_INCREMENT_SCOPES,
     bumps_for_base,
@@ -137,28 +155,13 @@ try:
 except ImportError:
     pass
 
-try:
-    import requests
-    from rich import box
-    from rich.align import Align
-    from rich.console import Console, Group
-    from rich.layout import Layout
-    from rich.markup import escape
-    from rich.panel import Panel
-    from rich.prompt import Confirm, Prompt
-    from rich.rule import Rule
-    from rich.table import Table
-    from rich.text import Text
-except ImportError:
+if find_spec("requests") is None or find_spec("rich") is None:
     print("Missing dependencies. Run:  pip install requests rich")
     sys.exit(1)
 
 # Try curl_cffi for TLS fingerprint bypass on servers; fall back to requests
-try:
-    from curl_cffi import requests as cffi_requests
-    _HAS_CFFI = True
-except ImportError:
-    _HAS_CFFI = False
+_HAS_CFFI = find_spec("curl_cffi") is not None
+cffi_requests = LazyGlobal(globals(), "cffi_requests", lambda: import_module("curl_cffi.requests"))
 
 def _create_http():
     if _HAS_CFFI:
@@ -176,13 +179,13 @@ def _apply_proxy_to_session(sess=None) -> None:
     calls this, so the client recreated on a connection reset keeps the proxy.
     """
     sess = sess if sess is not None else globals().get("_http")
-    if sess is None:
+    if sess is None or isinstance(sess, LazyGlobal):
         return
     st = globals().get("state")
     p = getattr(st, "proxy", None)
     sess.proxies = {"http": p, "https": p} if p else {}
 
-_http = _create_http()
+_http = LazyGlobal(globals(), "_http", _create_http)
 
 # ===========================================================
 #  CONSTANTS
@@ -199,7 +202,7 @@ DRAIN_PATH   = os.environ.get("SHUFFLE_DRAIN_PATH", os.path.expanduser("~/.shuff
 PAUSE_PATH   = os.environ.get("SHUFFLE_PAUSE_PATH", os.path.expanduser("~/.shuffle_autobot.paused"))
 SHUFFLECTL   = os.environ.get("SHUFFLE_SHUFFLECTL", os.path.expanduser("~/.local/bin/shufflectl"))
 LOG_DIR      = os.path.expanduser("~/.shuffle_logs")
-VERSION      = "1.25.0"
+VERSION      = "1.25.1"
 MIN_BET      = 0.001   # Shuffle minimum bet
 APP_ENV      = os.environ.get("APP_ENV", "production")
 
@@ -1512,7 +1515,16 @@ class BotState:
 
 
 state   = BotState()
-console = Console()
+console = LazyGlobal(globals(), "console", lambda: Console())
+
+
+def _console_to_stderr() -> None:
+    """Send Rich output to stderr, so stdout carries only the JSON document."""
+    global console
+    if isinstance(console, LazyGlobal):
+        console = LazyGlobal(globals(), "console", lambda: Console(file=sys.stderr))
+    else:
+        console.file = sys.stderr
 
 
 # ===========================================================
@@ -8234,7 +8246,7 @@ def main():
         sys.stderr.write("--before works with --stats --json\n")
         sys.exit(2)
     if args.json:
-        console.file = sys.stderr   # stdout carries only the JSON document
+        _console_to_stderr()
 
     # v1.10.0: pick the lane before any command so --status / --stop / --monitor /
     # --diagnose act on that lane's files.
