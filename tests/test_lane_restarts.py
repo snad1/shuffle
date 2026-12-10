@@ -59,7 +59,7 @@ def test_every_setting_has_one_class():
     assert {apply for apply, _ in go._SETTINGS.values()} == {"live", "lane", "service"}
     assert go._SETTINGS["max_profit"] == ("live", True)
     assert go._SETTINGS["strategy"] == ("lane", True)
-    assert go._SETTINGS["game"] == ("service", False)
+    assert go._SETTINGS["game"] == ("lane", True)
     assert go._SETTINGS["db_write_mode"] == ("service", False)
     assert go._SETTINGS["purge_days"] == ("live", False)
 
@@ -73,7 +73,7 @@ def test_the_derived_lists_are_what_they_were_less_the_write_mode():
         "recurring_delay", "stop_on_balance", "streak_delay_bets", "streak_delay_loss",
         "streak_delay_win", "streak_reset_delay", "streak_reset_losses", "streakbet_loss"}
     assert go._LANE_FORBIDDEN_KEYS == {
-        "bearer_token", "db_write_mode", "events_enabled", "events_url", "game", "purge_days"}
+        "bearer_token", "db_write_mode", "events_enabled", "events_url", "purge_days"}
 
 
 def test_a_base_restart_only_change_names_every_lane(capsys):
