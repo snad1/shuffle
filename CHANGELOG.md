@@ -1,5 +1,15 @@
 # Changelog
 
+## CLI v1.27.1 - a bet Shuffle keeps refusing stops the lane with the reason (2026-12-11)
+
+A bet Shuffle answers but refuses used to be retried with a growing pause, forever. The lane looked like it was running but placed nothing, and nothing said why.
+
+- After 5 refusals in a row the lane stops. Its status, and the reason on the dashboard lane card, reads like "Shuffle refused the bet (0.00010000 USDT): <Shuffle's message>". The service exits 0, so its unit does not restart it into the same refusal.
+- A refusal is a GraphQL `errors` reply (not a refused login) or an HTTP 400/422, other than insufficient balance. Timeouts, 429s and other errors are retried as before.
+- A bet that lands resets the count.
+- The log line for a refused bet names the amount and currency.
+- **Rollback:** revert this commit.
+
 ## CLI v1.27.0 - session box: pre-bet loss cap, phases, loss restart, balance goal (2026-12-10)
 
 WolfBet's session box (WolfBet CLI v2.38.0) now runs on Shuffle too. Everything is off by default, and with it off a session bets exactly as before. None of this changes the odds. It only chooses how a loss arrives.
