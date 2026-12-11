@@ -217,7 +217,7 @@ DRAIN_PATH   = os.environ.get("SHUFFLE_DRAIN_PATH", os.path.expanduser("~/.shuff
 PAUSE_PATH   = os.environ.get("SHUFFLE_PAUSE_PATH", os.path.expanduser("~/.shuffle_autobot.paused"))
 SHUFFLECTL   = os.environ.get("SHUFFLE_SHUFFLECTL", os.path.expanduser("~/.local/bin/shufflectl"))
 LOG_DIR      = os.path.expanduser("~/.shuffle_logs")
-VERSION      = "1.27.0"
+VERSION      = "1.27.1"
 MIN_BET      = 0.001   # Shuffle minimum bet
 APP_ENV      = os.environ.get("APP_ENV", "production")
 
@@ -1441,6 +1441,7 @@ class BotState:
         self.max_backoff     = 30.0
         self.consecutive_errors = 0
         self._insufficient_balance = False
+        self.refused_run = 0  # bets Shuffle refused in a row (see REFUSED_STOP)
 
         # -- performance --
         self.bets_per_minute = 0.0
@@ -2340,6 +2341,38 @@ def api_test_connection() -> bool:
         return True
     raise ConnectionError("Unexpected response from profile query")
 
+# A bet Shuffle answers but refuses (amount, game rules) is refused again on every retry;
+# after this many in a row the lane stops and shows why instead of retrying forever.
+REFUSED_STOP = 5
+
+
+def _refuse(amount: float, message: str) -> None:
+    """Record a bet Shuffle refused, naming the amount sent. Caller holds state.lock."""
+    state.last_error = (f"Shuffle refused the bet ({amount:.8f} {state.currency.upper()}): "
+                        f"{str(message).strip().rstrip('.')[:120]}")
+    state.refused_run += 1
+
+
+REFUSAL_PREFIXES = ("GraphQL errors: ", "HTTP 400: ", "HTTP 422: ")
+
+
+def _refusal_text(err: str) -> str:
+    """The casino's own words in a refusal: each error's `message`, else the raw reply."""
+    body = err.split(": ", 1)[-1]
+    try:
+        parsed = json.loads(body)
+    except ValueError:
+        return body[:120]
+    items = parsed if isinstance(parsed, list) else [parsed]
+    words = [str(i.get("message", "")).strip() for i in items if isinstance(i, dict)]
+    return "; ".join(w for w in words if w)[:120] or body[:120]
+
+
+def _refused_out() -> bool:
+    """True when the run of refusals says to stop the lane."""
+    return state.refused_run >= REFUSED_STOP
+
+
 def api_place_bet(amount: float) -> dict | None:
     """Place a bet via GraphQL. Returns parsed result dict or None."""
     if 0 < amount < MIN_BET:
@@ -2384,6 +2417,10 @@ def api_place_bet(amount: float) -> dict | None:
             with state.lock:
                 state.last_error = "Insufficient balance"
                 state._insufficient_balance = True
+        elif err.startswith(REFUSAL_PREFIXES) and not isinstance(e, TokenRefused):
+            logger.error("Bet refused (%.8f %s): %s", amount, state.currency, err)
+            with state.lock:
+                _refuse(amount, _refusal_text(err))
         else:
             logger.error("API error: %s", err)
             with state.lock:
@@ -2864,6 +2901,11 @@ def betting_loop():
                 state.status = "STOPPED: Insufficient balance"
                 _db_save_session()
                 break
+            if _refused_out():
+                state.running = False
+                state.status = f"STOPPED: {state.last_error}"
+                _db_save_session()
+                break
             with state.lock:
                 state.consecutive_errors += 1
                 state.backoff_delay = min(
@@ -2884,6 +2926,7 @@ def betting_loop():
 
         with state.lock:
             state.consecutive_errors = 0
+            state.refused_run = 0
             state.backoff_delay      = 1.0
 
             bet_state, raw_profit, new_balance = _record_bet_outcome(
