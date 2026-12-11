@@ -217,7 +217,7 @@ DRAIN_PATH   = os.environ.get("SHUFFLE_DRAIN_PATH", os.path.expanduser("~/.shuff
 PAUSE_PATH   = os.environ.get("SHUFFLE_PAUSE_PATH", os.path.expanduser("~/.shuffle_autobot.paused"))
 SHUFFLECTL   = os.environ.get("SHUFFLE_SHUFFLECTL", os.path.expanduser("~/.local/bin/shufflectl"))
 LOG_DIR      = os.path.expanduser("~/.shuffle_logs")
-VERSION      = "1.27.1"
+VERSION      = "1.27.2"
 MIN_BET      = 0.001   # Shuffle minimum bet
 APP_ENV      = os.environ.get("APP_ENV", "production")
 
@@ -741,6 +741,20 @@ def _apply_lane_account(data: dict, merged: dict) -> None:
     state.account_problem = problem
 
 
+def _correct_dice_target() -> None:
+    """Re-derive the dice target from the payout and direction after a config load.
+
+    The target is a derived value; a lane whose game and payout were saved one at a time kept
+    the base target and bet a different chance than its payout said. Load time only."""
+    if state.game != "dice" or state.multiplier_target <= 0:
+        return
+    derived = _dice_target_for(state.multiplier_target, state.dice_condition)
+    if abs(state.dice_target - derived) > 0.005:
+        logger.warning("dice target %.2f did not match payout %sx %s (%.2f): corrected",
+                       state.dice_target, state.multiplier_target, state.dice_condition, derived)
+        state.dice_target = derived
+
+
 def load_config(base_only: bool = False) -> bool:
     """Load the saved config into state: Base, then this lane's preset, overrides and bet split.
 
@@ -767,6 +781,7 @@ def load_config(base_only: bool = False) -> bool:
         env_events_url = os.environ.get("SHUFFLE_EVENTS_URL")
         if env_events_url and not data.get("events_url"):
             state.events_url = env_events_url
+        _correct_dice_target()
         return True
     except Exception:
         return False
@@ -7926,7 +7941,8 @@ def _payout_errors(game, multiplier) -> list:
 
 
 def _payout_views(raw: dict) -> dict:
-    """{place: (game, payout)} for Base, every preset and every enabled lane."""
+    """{place: (game, payout)} for Base, every preset and every enabled lane, each lane with its
+    own game."""
     game = raw.get("game")
     views = {"Base": (game, raw.get("multiplier_target"))}
     for name, values in preset_block(raw).items():
@@ -7934,7 +7950,7 @@ def _payout_views(raw: dict) -> dict:
     for lane, entry in lane_registry(raw).items():
         if entry["enabled"]:
             merged, _ = lane_config(raw, lane, _LANE_FORBIDDEN_KEYS)
-            views[f"Lane {lane}"] = (game, merged.get("multiplier_target"))
+            views[f"Lane {lane}"] = (merged.get("game", game), merged.get("multiplier_target"))
     return views
 
 
